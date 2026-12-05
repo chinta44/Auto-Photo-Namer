@@ -9,11 +9,17 @@
 // is left in place, just no longer used for analysis).
 //
 // v1.10.1: the request shape now matches pet-health-book's proven direct-call
-// form - no responseMimeType/responseSchema in generationConfig (maxOutputTokens
-// only) and text part before the image part. With the schema attached, the real
-// device got 503s and fetch-level failures while the schema-less app succeeded
-// on the same device, key and models. Responses are parsed by normalizeAnalysis,
+// form (no responseSchema in generationConfig, maxOutputTokens set) and text
+// part before the image part. With the schema attached, the real device got
+// 503s and fetch-level failures while the schema-less app succeeded on the
+// same device, key and models. Responses are parsed by normalizeAnalysis,
 // which already tolerates schema-less output.
+//
+// v1.10.4: responseMimeType 'application/json' is back on (the server always
+// sent it, for the schema-less fallback too); without it the models wrapped
+// their JSON in markdown fences / prose and plain JSON.parse failed with
+// BAD_RESPONSE. Parsing additionally tolerates fences and prose around the
+// JSON object (see parseModelJson).
 import type { AnalysisResult, FocusPoint, LocationData, NamingRuleConfig, PetProfile } from '../types';
 import { convertToJpegBase64, createAnalysisResizedCopy } from './imageUtils';
 import { geminiRestError, mapGeminiError, normalizeAnalysis, resolvePhotoDate } from '../shared/analysisShared';
@@ -281,10 +287,14 @@ async function callGeminiModel(opts: {
   fetchFn: typeof fetch;
   outerSignal?: AbortSignal;
 }): Promise<string> {
-  // Same request shape as pet-health-book's working direct calls: no
-  // responseMimeType/responseSchema, output capped via maxOutputTokens, and
-  // the text part comes before the image part.
-  const generationConfig: Record<string, unknown> = { maxOutputTokens: 4096 };
+  // Same request shape as the old server calls: no responseSchema, output
+  // capped via maxOutputTokens, responseMimeType 'application/json' so the
+  // model returns bare JSON (the schema-less server fallback relied on this
+  // too), and the text part comes before the image part.
+  const generationConfig: Record<string, unknown> = {
+    maxOutputTokens: 4096,
+    responseMimeType: 'application/json',
+  };
   const body = JSON.stringify({
     contents: [
       {
@@ -344,6 +354,28 @@ async function callGeminiModel(opts: {
 }
 
 /**
+ * Parses the model's text output as JSON, tolerating markdown code fences
+ * (```json ... ```) and prose wrapped around the JSON object. Throws if the
+ * text contains no parseable JSON object.
+ */
+export function parseModelJson(text: string): any {
+  let cleaned = text.trim();
+  // Strip a leading ```json / ``` fence and the matching trailing fence.
+  cleaned = cleaned.replace(/^```(?:json)?[ \t]*\r?\n?/i, '').replace(/\r?\n?```[ \t]*$/, '').trim();
+  try {
+    return JSON.parse(cleaned);
+  } catch {
+    // Fall through: the JSON object may be embedded in surrounding prose.
+  }
+  const start = cleaned.indexOf('{');
+  const end = cleaned.lastIndexOf('}');
+  if (start >= 0 && end > start) {
+    return JSON.parse(cleaned.slice(start, end + 1));
+  }
+  throw new Error('No JSON object found in model response');
+}
+
+/**
  * A single analysis attempt: primary model first, then - unless the failure is
  * fatal (invalid key / malformed request, which would fail identically) - the
  * fallback model. Both calls use the same schema-less request shape.
@@ -400,7 +432,7 @@ async function requestAnalysisOnce(args: {
   }
   let parsed: any;
   try {
-    parsed = JSON.parse(jsonText);
+    parsed = parseModelJson(jsonText);
   } catch {
     throw new AnalyzeError('AIの応答を読み取れませんでした。', { code: 'BAD_RESPONSE', retryable: true });
   }
