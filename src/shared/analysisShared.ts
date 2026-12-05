@@ -163,6 +163,13 @@ export function mapGeminiError(err: any): { status: number; error: string; messa
   if (sdkStatus === 503 || sdkStatus === 502 || sdkStatus === 504 || lower.includes('overloaded') || lower.includes('unavailable')) {
     return { status: 503, error: 'MODEL_UNAVAILABLE', message: 'AIモデルが混み合っています。少し待ってから自動で再試行します。' };
   }
+  if (lower.includes('user location is not supported')) {
+    return {
+      status: 400,
+      error: 'LOCATION_NOT_SUPPORTED',
+      message: 'Gemini APIがサーバーの地域に対応していないため、このモデルでは解析できませんでした。',
+    };
+  }
   if (sdkStatus === 400) {
     return { status: 400, error: 'BAD_REQUEST', message: `AIに送信できない画像またはリクエストでした: ${rawMsg}` };
   }
