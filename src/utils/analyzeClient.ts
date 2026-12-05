@@ -249,7 +249,16 @@ function toAnalyzeError(e: any): AnalyzeError {
   const mapped = mapGeminiError(
     e instanceof GeminiApiError ? { status: e.status, message: e.message } : { message: String(e?.message ?? '') }
   );
-  return new AnalyzeError(mapped.message, {
+  let message = mapped.message;
+  // Keep Gemini's raw message visible for diagnosis (the generic mapped text
+  // alone hides the real cause); skip it when the mapping already embeds it.
+  if (e instanceof GeminiApiError) {
+    const raw = String(e.message ?? '').slice(0, 120);
+    if (raw && !message.includes(raw)) {
+      message = `${message}（${raw}）`;
+    }
+  }
+  return new AnalyzeError(message, {
     status: mapped.status,
     code: mapped.error,
     retryable: isRetryableStatus(mapped.status),
@@ -295,17 +304,21 @@ async function callGeminiModel(opts: {
   try {
     let res: Response;
     try {
-      res = await opts.fetchFn(`${GEMINI_API_BASE}/${opts.model}:generateContent`, {
+      res = await opts.fetchFn(`${GEMINI_API_BASE}/${opts.model}:generateContent?key=${opts.apiKey}`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'x-goog-api-key': opts.apiKey },
+        headers: { 'Content-Type': 'application/json' },
         body,
         signal: controller.signal,
       });
     } catch (e: any) {
       if (opts.outerSignal?.aborted) throw new AnalyzeError('解析をキャンセルしました。', { retryable: false, code: 'CANCELLED' });
       const timedOut = e?.name === 'AbortError';
+      // Preserve the raw error (name + message) for diagnosis: a bare
+      // "connection failed" hides whether it was CORS, DNS, TLS, etc.
+      console.error('Gemini fetch failed:', e);
+      const rawDetail = `（${String(e?.name ?? 'Error')}: ${String(e?.message ?? '')}）`;
       throw new AnalyzeError(
-        timedOut ? 'Gemini APIの応答がありません（タイムアウト）。' : 'Gemini APIに接続できません。通信状況を確認してください。',
+        (timedOut ? 'Gemini APIの応答がありません（タイムアウト）。' : 'Gemini APIに接続できません。通信状況を確認してください。') + rawDetail,
         { retryable: true, code: timedOut ? 'TIMEOUT' : 'NETWORK' }
       );
     }
