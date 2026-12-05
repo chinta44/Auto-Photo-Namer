@@ -210,6 +210,17 @@ export const BatchAnalysisModal: React.FC<BatchAnalysisModalProps> = ({
                 style={{ width: `${items.length > 0 ? (doneCount / items.length) * 100 : 0}%` }}
               ></div>
             </div>
+            {errorCount >= 2 && (
+              <div className="flex justify-end">
+                <button
+                  onClick={() => queue.retryFailed()}
+                  className="px-3 py-1.5 bg-rose-600 hover:bg-rose-500 text-white rounded-lg text-[11px] font-bold flex items-center gap-1.5"
+                >
+                  <RefreshCw className="w-3.5 h-3.5" />
+                  失敗した{errorCount}枚をまとめて再試行
+                </button>
+              </div>
+            )}
           </div>
         )}
 

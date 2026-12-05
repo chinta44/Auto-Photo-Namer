@@ -131,6 +131,24 @@ export async function getFullDataUrl(photo: SavedPhoto): Promise<string> {
 }
 
 /**
+ * Backup export helper: returns copies of the photos with each original-quality image
+ * (kept in IndexedDB) attached as `fullDataUrl`, so a backup never contains only the
+ * small gallery thumbnails. Used by both the manual backup and the Drive auto-backup.
+ * Restoring works through importPhotos(), which moves `fullDataUrl` back into IndexedDB.
+ */
+export async function attachOriginals(photos: SavedPhoto[]): Promise<PhotoWithOriginal[]> {
+  const out: PhotoWithOriginal[] = [];
+  for (const photo of photos) {
+    if (photo.fullStored) {
+      out.push({ ...photo, fullDataUrl: await getFullDataUrl(photo) });
+    } else {
+      out.push(photo);
+    }
+  }
+  return out;
+}
+
+/**
  * Moves entries saved by older versions (full or 1280px image inline in localStorage)
  * into the new layout. Returns the same array (changed = false) when nothing needed to move.
  */

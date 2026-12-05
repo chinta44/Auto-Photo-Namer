@@ -19,8 +19,8 @@ import {
   Check,
 } from 'lucide-react';
 import { FocusPoint, LocationData, BatchPhotoItem, PhotoQuality } from '../types';
-import { getCurrentLocationData } from '../utils/locationService';
-import { readCapturedDate } from '../utils/exifDate';
+import { getCurrentLocationData, locationFromCoordinates } from '../utils/locationService';
+import { readCapturedDate, readCapturedLocation } from '../utils/exifDate';
 import { wakeServer } from '../utils/serverWake';
 
 interface CameraViewProps {
@@ -33,6 +33,8 @@ interface CameraViewProps {
   /** Live background-analysis status for queued photos, keyed by id (see utils/analysisQueue.ts). */
   queueStatusById?: Map<string, BatchPhotoItem>;
   isAnalyzing: boolean;
+  /** Cancels the running single-shot analysis (shown as a button in the analyzing overlay). */
+  onCancelAnalysis?: () => void;
   /** Shown while a single-shot analysis is being retried or the server is waking up. */
   analysisNotice?: string | null;
   activeTab?: 'camera' | 'gallery' | 'pets' | 'rules' | 'guide';
@@ -50,6 +52,7 @@ export const CameraView: React.FC<CameraViewProps> = ({
   onClearQueuedPhotos,
   queueStatusById,
   isAnalyzing,
+  onCancelAnalysis,
   analysisNotice,
   activeTab = 'camera',
   setActiveTab,
@@ -85,6 +88,23 @@ export const CameraView: React.FC<CameraViewProps> = ({
   // Location / GPS Detection State
   const [isLocationEnabled, setIsLocationEnabled] = useState(true);
   const [locationData, setLocationData] = useState<LocationData | null>(null);
+
+  /**
+   * The location to attach to an imported photo file: the photo's own EXIF GPS when it has
+   * one (so a travel photo analyzed at home still gets the place it was taken), otherwise
+   * the device's current location.
+   */
+  const resolvePhotoLocation = async (file: File): Promise<LocationData | null> => {
+    try {
+      const gps = await readCapturedLocation(file);
+      if (gps) {
+        return await locationFromCoordinates(gps.latitude, gps.longitude);
+      }
+    } catch (e) {
+      console.warn('EXIF GPS read skipped:', e);
+    }
+    return locationData;
+  };
 
   // Fetch Location asynchronously without blocking camera load
   const fetchLocation = async () => {
@@ -351,13 +371,15 @@ export const CameraView: React.FC<CameraViewProps> = ({
       // The photo's own date (EXIF, or its last-modified date) so gallery-imported photos are
       // named with the day they were actually taken instead of today's date.
       const capturedDatePromise = readCapturedDate(file);
+      // Same for the location: prefer the photo's EXIF GPS over the current location.
+      const capturedLocationPromise = resolvePhotoLocation(file);
       reader.onload = (event) => {
         console.log('[SmartName][Upload] FileReader onload, result length =', (event.target?.result as string)?.length);
         if (event.target?.result) {
           console.log('[SmartName][Upload] calling onCaptureImage...');
           const dataUrl = event.target.result as string;
-          capturedDatePromise
-            .then((capturedDate) => onCaptureImage(dataUrl, undefined, locationData, capturedDate))
+          Promise.all([capturedDatePromise.catch(() => null), capturedLocationPromise.catch(() => locationData)])
+            .then(([capturedDate, photoLocation]) => onCaptureImage(dataUrl, undefined, photoLocation, capturedDate))
             .catch(() => onCaptureImage(dataUrl, undefined, locationData));
         }
       };
@@ -374,7 +396,6 @@ export const CameraView: React.FC<CameraViewProps> = ({
     // Multiple files: queue them for batch analysis (analysis starts in the background right
     // away; "一括AI名付け開始" just opens the results screen for what's already queued).
     const newItems: (BatchPhotoItem | null)[] = new Array(fileCount).fill(null);
-    const capturedDatePromises: Promise<string | null>[] = [];
     let processed = 0;
     let failed = 0;
 
@@ -393,13 +414,14 @@ export const CameraView: React.FC<CameraViewProps> = ({
     Array.from(files).forEach((file: File, index: number) => {
       const reader = new FileReader();
       const capturedDatePromise = readCapturedDate(file).catch(() => null);
-      capturedDatePromises.push(capturedDatePromise);
+      // Each photo keeps its own EXIF GPS location when it has one.
+      const capturedLocationPromise = resolvePhotoLocation(file).catch(() => locationData);
       reader.onload = (event) => {
         if (event.target?.result) {
           const id = `batch-upload-${Date.now()}-${index}-${Math.random().toString(36).substr(2, 5)}`;
           const dataUrl = event.target.result as string;
-          capturedDatePromise.then((capturedDate) => {
-            newItems[index] = { id, dataUrl, location: locationData, capturedDate: capturedDate ?? undefined };
+          Promise.all([capturedDatePromise, capturedLocationPromise]).then(([capturedDate, photoLocation]) => {
+            newItems[index] = { id, dataUrl, location: photoLocation, capturedDate: capturedDate ?? undefined };
             processed++;
             if (processed === fileCount) finish();
           });
@@ -603,6 +625,15 @@ export const CameraView: React.FC<CameraViewProps> = ({
                   {analysisNotice || '店舗・グルメ・領収書OCR・ペット自動命名を実施しています'}
                 </p>
               </div>
+              {onCancelAnalysis && (
+                <button
+                  onClick={onCancelAnalysis}
+                  className="px-4 py-2 bg-slate-800 hover:bg-slate-700 border border-slate-600 text-slate-200 text-xs font-bold rounded-xl flex items-center gap-1.5 transition"
+                >
+                  <X className="w-3.5 h-3.5" />
+                  解析をキャンセル
+                </button>
+              )}
             </div>
           )}
 

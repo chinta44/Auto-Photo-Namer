@@ -20,7 +20,7 @@ import { AnalysisResult, PetProfile, SavedPhoto, NamingRuleConfig, FocusPoint, B
 import { analyzePhoto, AnalyzeError } from './utils/analyzeClient';
 import { useAnalysisQueue, Analyzer } from './utils/analysisQueue';
 import { wakeServer } from './utils/serverWake';
-import { loadLibrary, saveLibrary, storePhoto, deleteFullImages, importPhotos } from './utils/photoStore';
+import { loadLibrary, saveLibrary, storePhoto, deleteFullImages, importPhotos, attachOriginals } from './utils/photoStore';
 import { initDriveAuth, getAccessToken, uploadBackupToDrive, BackupDataPayload } from './utils/driveService';
 import { checkForAppUpdate, CURRENT_APP_VERSION, UpdateInfo } from './utils/updateChecker';
 import { APP_VERSION } from './version';
@@ -172,7 +172,9 @@ export default function App() {
           version: APP_VERSION,
           timestamp: new Date().toISOString(),
           petProfiles,
-          savedPhotos,
+          // Attach each photo's original (kept in IndexedDB) as fullDataUrl - backing up
+          // only the inline thumbnails would make a restore lose the original quality.
+          savedPhotos: await attachOriginals(savedPhotos),
           namingConfig,
         };
         await uploadBackupToDrive(token, payload);
@@ -240,6 +242,17 @@ export default function App() {
   // "waiting to retry" / "server is slow to respond" notices shown during handleCaptureImage
   // (see utils/analyzeClient.ts - retries happen automatically, this is just user feedback).
   const [analysisNotice, setAnalysisNotice] = useState<string | null>(null);
+  // Lets the user abort a running single-photo analysis (see the cancel button in CameraView's
+  // analyzing overlay). analyzePhoto already accepts an AbortSignal; this wires it up.
+  const analysisAbortRef = useRef<AbortController | null>(null);
+  // The last single-photo analysis request, kept when it fails or is cancelled so the photo is
+  // not lost and the user can retry with one tap from the error banner.
+  const [pendingCapture, setPendingCapture] = useState<{
+    dataUrl: string;
+    focusPoint?: FocusPoint;
+    location?: LocationData | null;
+    capturedDate?: string | null;
+  } | null>(null);
 
   // Sync state to LocalStorage
   useEffect(() => {
@@ -335,6 +348,9 @@ export default function App() {
     setIsAnalyzing(true);
     setAnalysisError(null);
     setAnalysisNotice(null);
+    setPendingCapture({ dataUrl, focusPoint, location, capturedDate });
+    const abortController = new AbortController();
+    analysisAbortRef.current = abortController;
     wakeServer();
 
     try {
@@ -346,22 +362,44 @@ export default function App() {
         focusPoint,
         location,
         capturedDate,
+        signal: abortController.signal,
         onConverted: setCurrentImageDataUrl,
         onRetry: (info) =>
           setAnalysisNotice(`サーバーが混み合っています。自動で再試行します (${info.attempt}/${info.max}回目)...`),
         onSlow: () => setAnalysisNotice('サーバーの起動待ちのようです。もうしばらくお待ちください...'),
       });
+      setPendingCapture(null);
       setCurrentAnalysis(analysis);
     } catch (err: any) {
       console.error('Failed to analyze photo:', err);
-      if (err instanceof AnalyzeError && (err.code === 'API_KEY_REQUIRED' || err.code === 'API_KEY_INVALID')) {
-        setIsApiKeyModalOpen(true);
+      if (err instanceof AnalyzeError && err.code === 'CANCELLED') {
+        // User-initiated cancel: not an error - the photo stays in pendingCapture for a retry.
+        setAnalysisError('解析をキャンセルしました。');
+      } else {
+        if (err instanceof AnalyzeError && (err.code === 'API_KEY_REQUIRED' || err.code === 'API_KEY_INVALID')) {
+          setIsApiKeyModalOpen(true);
+        }
+        setAnalysisError(err.message || 'AI解析処理でエラーが発生しました。もう一度お試しください。');
       }
-      setAnalysisError(err.message || 'AI解析処理でエラーが発生しました。もう一度お試しください。');
     } finally {
+      if (analysisAbortRef.current === abortController) analysisAbortRef.current = null;
       setIsAnalyzing(false);
       setAnalysisNotice(null);
     }
+  };
+
+  const handleCancelAnalysis = useCallback(() => {
+    analysisAbortRef.current?.abort();
+  }, []);
+
+  const handleRetryPendingCapture = () => {
+    if (!pendingCapture) return;
+    void handleCaptureImage(
+      pendingCapture.dataUrl,
+      pendingCapture.focusPoint,
+      pendingCapture.location,
+      pendingCapture.capturedDate
+    );
   };
 
   // Adds photos to the background queue as soon as they are captured/imported (multi-shot mode) -
@@ -453,12 +491,23 @@ export default function App() {
         {analysisError && (
           <div className="p-4 bg-red-950/60 border border-red-800 text-red-200 rounded-2xl text-xs font-semibold flex items-center justify-between shadow-xl backdrop-blur-md">
             <span>{analysisError}</span>
-            <button
-              onClick={() => setAnalysisError(null)}
-              className="text-red-400 font-bold hover:underline ml-2"
-            >
-              閉じる
-            </button>
+            <span className="flex items-center gap-2 shrink-0 ml-2">
+              {pendingCapture && !isAnalyzing && (
+                <button
+                  onClick={handleRetryPendingCapture}
+                  className="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-500 text-white font-bold rounded-lg flex items-center gap-1"
+                >
+                  <RefreshCw className="w-3.5 h-3.5" />
+                  再試行
+                </button>
+              )}
+              <button
+                onClick={() => setAnalysisError(null)}
+                className="text-red-400 font-bold hover:underline"
+              >
+                閉じる
+              </button>
+            </span>
           </div>
         )}
 
@@ -474,7 +523,7 @@ export default function App() {
                   新しいバージョン (v{updateInfo.latestVersion}) が利用可能です
                 </p>
                 <p className="text-xs text-slate-400 mt-0.5">
-                  現在: v{CURRENT_APP_VERSION} → 最新版をダウンロードして更新できます
+                  現在: v{updateInfo.currentVersion || CURRENT_APP_VERSION} → 最新版をダウンロードして更新できます
                 </p>
               </div>
             </div>
@@ -555,6 +604,7 @@ export default function App() {
               onClearQueuedPhotos={() => batchQueue.clear()}
               queueStatusById={batchQueueItemsById}
               isAnalyzing={isAnalyzing}
+              onCancelAnalysis={handleCancelAnalysis}
               analysisNotice={analysisNotice}
               activeTab={activeTab}
               setActiveTab={setActiveTab}

@@ -122,7 +122,6 @@ export async function analyzePhoto(p: AnalyzeParams): Promise<{ analysis: Analys
     focusPoint: p.focusPoint,
     location: p.location,
     capturedDate: p.capturedDate || undefined,
-    customApiKey: p.userApiKey,
   });
 
   const slowTimer = p.onSlow ? setTimeout(() => p.onSlow?.(), SLOW_NOTICE_MS) : null;

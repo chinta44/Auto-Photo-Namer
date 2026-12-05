@@ -48,9 +48,10 @@ app.get("/api/health", (req, res) => {
 
 app.post("/api/analyze-photo", async (req, res) => {
   try {
-    const { imageBase64, mimeType = "image/jpeg", petProfiles = [], namingConfig, focusPoint, location, customApiKey } = req.body;
-    const headerKey = req.headers['x-gemini-api-key'] as string | undefined;
-    const userApiKey = customApiKey || headerKey;
+    const { imageBase64, mimeType = "image/jpeg", petProfiles = [], namingConfig, focusPoint, location } = req.body;
+    // The API key is accepted ONLY via the x-gemini-api-key header (never in the request body,
+    // where it would end up in intermediary / access logs in plain text).
+    const userApiKey = req.headers['x-gemini-api-key'] as string | undefined;
 
     if (!imageBase64) {
       return res.status(400).json({ error: "Missing imageBase64" });
@@ -239,6 +240,13 @@ JSONフォーマットで回答してください。`;
       clearTimeout(timeoutId);
     } catch (primaryErr: any) {
       clearTimeout(timeoutId);
+      // Fatal errors (invalid API key, malformed request) would fail identically on the
+      // fallback model - rethrow immediately so the client gets the real cause right away
+      // instead of waiting for a second doomed call.
+      const primaryMapped = mapGeminiError(primaryErr);
+      if (primaryMapped.error === "API_KEY_INVALID" || primaryMapped.error === "BAD_REQUEST") {
+        throw primaryErr;
+      }
       console.warn("Primary model gemini-3.5-flash-lite failed or timed out, trying gemini-3.8-flash fallback...", primaryErr.message);
       const fallbackController = new AbortController();
       const fallbackTimeoutId = setTimeout(() => fallbackController.abort(), FALLBACK_TIMEOUT_MS);
