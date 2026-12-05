@@ -4,9 +4,16 @@
 // Since v1.10.0 the client calls the Gemini API directly with the user's own key
 // instead of going through the Render server: requests from the server's region
 // were rejected by Gemini for every model (LOCATION_NOT_SUPPORTED), while the
-// user's own device is in a supported region. The prompt, the response schema and
-// the primary/fallback flow below are a faithful port of what server.ts used to
-// do (the server itself is left in place, just no longer used for analysis).
+// user's own device is in a supported region. The prompt and the primary/fallback
+// flow below are a faithful port of what server.ts used to do (the server itself
+// is left in place, just no longer used for analysis).
+//
+// v1.10.1: the request shape now matches pet-health-book's proven direct-call
+// form - no responseMimeType/responseSchema in generationConfig (maxOutputTokens
+// only) and text part before the image part. With the schema attached, the real
+// device got 503s and fetch-level failures while the schema-less app succeeded
+// on the same device, key and models. Responses are parsed by normalizeAnalysis,
+// which already tolerates schema-less output.
 import type { AnalysisResult, FocusPoint, LocationData, NamingRuleConfig, PetProfile } from '../types';
 import { convertToJpegBase64, createAnalysisResizedCopy } from './imageUtils';
 import { geminiRestError, mapGeminiError, normalizeAnalysis, resolvePhotoDate } from '../shared/analysisShared';
@@ -148,7 +155,11 @@ JSONフォーマットで回答してください。`;
   return prompt;
 }
 
-/** Response schema for the primary model call, as JSON (the REST form of server.ts's schema). */
+/**
+ * Response schema from the server-era primary call. No longer sent since
+ * v1.10.1 (both model calls use the schema-less pet-health-book form); kept
+ * for reference.
+ */
 const ANALYSIS_RESPONSE_SCHEMA = {
   type: "OBJECT",
   properties: {
@@ -257,19 +268,20 @@ async function callGeminiModel(opts: {
   mimeType: string;
   base64Data: string;
   prompt: string;
-  withSchema: boolean;
   timeoutMs: number;
   fetchFn: typeof fetch;
   outerSignal?: AbortSignal;
 }): Promise<string> {
-  const generationConfig: Record<string, unknown> = { responseMimeType: 'application/json' };
-  if (opts.withSchema) generationConfig.responseSchema = ANALYSIS_RESPONSE_SCHEMA;
+  // Same request shape as pet-health-book's working direct calls: no
+  // responseMimeType/responseSchema, output capped via maxOutputTokens, and
+  // the text part comes before the image part.
+  const generationConfig: Record<string, unknown> = { maxOutputTokens: 4096 };
   const body = JSON.stringify({
     contents: [
       {
         parts: [
-          { inline_data: { mime_type: opts.mimeType, data: opts.base64Data } },
           { text: opts.prompt },
+          { inline_data: { mime_type: opts.mimeType, data: opts.base64Data } },
         ],
       },
     ],
@@ -319,9 +331,9 @@ async function callGeminiModel(opts: {
 }
 
 /**
- * A single analysis attempt: primary model with the response schema first, then -
- * unless the failure is fatal (invalid key / malformed request, which would fail
- * identically) - the fallback model without a schema. Mirrors the old server flow.
+ * A single analysis attempt: primary model first, then - unless the failure is
+ * fatal (invalid key / malformed request, which would fail identically) - the
+ * fallback model. Both calls use the same schema-less request shape.
  */
 async function requestAnalysisOnce(args: {
   apiKey: string;
@@ -339,7 +351,6 @@ async function requestAnalysisOnce(args: {
       mimeType: args.mimeType === 'image/svg+xml' ? 'image/jpeg' : args.mimeType,
       base64Data: args.base64Data,
       prompt: args.prompt,
-      withSchema: true,
       timeoutMs: PRIMARY_TIMEOUT_MS,
       fetchFn: args.fetchFn,
       outerSignal: args.signal,
@@ -362,7 +373,6 @@ async function requestAnalysisOnce(args: {
         mimeType: args.mimeType === 'image/svg+xml' ? 'image/jpeg' : args.mimeType,
         base64Data: args.base64Data,
         prompt: args.prompt,
-        withSchema: false,
         timeoutMs: FALLBACK_TIMEOUT_MS,
         fetchFn: args.fetchFn,
         outerSignal: args.signal,
@@ -381,7 +391,7 @@ async function requestAnalysisOnce(args: {
   } catch {
     throw new AnalyzeError('AIの応答を読み取れませんでした。', { code: 'BAD_RESPONSE', retryable: true });
   }
-  // Coerce into a well-formed result: the fallback model call has no response schema,
+  // Coerce into a well-formed result: the model calls use no response schema,
   // so fields can be missing or oddly typed.
   return normalizeAnalysis(parsed);
 }
