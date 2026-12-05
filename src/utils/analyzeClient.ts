@@ -411,7 +411,7 @@ async function requestAnalysisOnce(args: {
 
 /** Analyzes one photo. Retries automatically on network errors, timeouts, HTTP 429 and 5xx. */
 export async function analyzePhoto(p: AnalyzeParams): Promise<{ analysis: AnalysisResult; fullDataUrl: string }> {
-  const fetchFn = p.fetchFn ?? fetch;
+  const fetchFn = p.fetchFn ?? ((input: RequestInfo | URL, init?: RequestInit) => fetch(input, init));
   const sleep = p.sleepFn ?? defaultSleep;
 
   const apiKey = p.userApiKey && p.userApiKey.trim();
