@@ -138,6 +138,23 @@ export function resolvePhotoDate(capturedDate: unknown, now: Date = new Date(), 
   };
 }
 
+/**
+ * Converts a Gemini REST API error body ({ error: { code, message, status } }) into
+ * the { status, message } shape mapGeminiError understands. Falls back to the HTTP
+ * status when the body is not a Gemini error (e.g. a proxy error page).
+ */
+export function geminiRestError(body: any, httpStatus: number): { status: number; message: string } {
+  const e = body && typeof body === 'object' ? body.error : undefined;
+  if (e && typeof e === 'object') {
+    const code = Number(e.code);
+    return {
+      status: Number.isFinite(code) && code > 0 ? code : httpStatus,
+      message: String(e.message ?? ''),
+    };
+  }
+  return { status: httpStatus, message: '' };
+}
+
 /** Maps an error thrown by the Gemini SDK to an HTTP status + client-facing code/message. */
 export function mapGeminiError(err: any): { status: number; error: string; message: string; retryAfterSec?: number } {
   const rawMsg = String(err?.message ?? '');

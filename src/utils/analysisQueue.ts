@@ -4,7 +4,6 @@ import type { AnalysisResult, BatchPhotoItem } from '../types';
 
 export interface AnalyzerHooks {
   onRetry: (info: { attempt: number; max: number; waitMs: number; reason: string }) => void;
-  onSlow: () => void;
 }
 export type Analyzer = (item: BatchPhotoItem, hooks: AnalyzerHooks) => Promise<AnalysisResult>;
 
@@ -107,7 +106,6 @@ export class AnalysisQueue {
     try {
       const analysis = await analyzer(item, {
         onRetry: (info) => this.patch(id, { status: 'retrying', attempt: info.attempt }),
-        onSlow: () => this.patch(id, { slow: true }),
       });
       if (!this.items.some((i) => i.id === id)) return; // removed while analyzing
       this.patch(id, {

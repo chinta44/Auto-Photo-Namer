@@ -255,9 +255,7 @@ export const BatchAnalysisModal: React.FC<BatchAnalysisModalProps> = ({
                         (item.status === 'retrying'
                           ? `再試行中... (${item.attempt ?? 2}回目)`
                           : item.status === 'analyzing'
-                          ? item.slow
-                            ? 'サーバー起動待ち...'
-                            : '解析中...'
+                          ? '解析中...'
                           : item.status === 'error'
                           ? '解析失敗'
                           : '未解析')}

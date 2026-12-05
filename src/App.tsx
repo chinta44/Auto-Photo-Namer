@@ -19,7 +19,6 @@ import { ThemeSettingsModal, ThemeId } from './components/ThemeSettingsModal';
 import { AnalysisResult, PetProfile, SavedPhoto, NamingRuleConfig, FocusPoint, BatchPhotoItem, LocationData } from './types';
 import { analyzePhoto, AnalyzeError } from './utils/analyzeClient';
 import { useAnalysisQueue, Analyzer } from './utils/analysisQueue';
-import { wakeServer } from './utils/serverWake';
 import { loadLibrary, saveLibrary, storePhoto, deleteFullImages, importPhotos, attachOriginals } from './utils/photoStore';
 import { initDriveAuth, getAccessToken, uploadBackupToDrive, BackupDataPayload } from './utils/driveService';
 import { checkForAppUpdate, CURRENT_APP_VERSION, UpdateInfo } from './utils/updateChecker';
@@ -107,7 +106,6 @@ export default function App() {
     checkForAppUpdate().then((info) => {
       if (info.available) setUpdateInfo(info);
     });
-    wakeServer(true);
   }, []);
 
   useEffect(() => {
@@ -239,7 +237,7 @@ export default function App() {
   const [currentImageDataUrl, setCurrentImageDataUrl] = useState<string | null>(null);
   const [currentAnalysis, setCurrentAnalysis] = useState<AnalysisResult | null>(null);
   const [analysisError, setAnalysisError] = useState<string | null>(null);
-  // "waiting to retry" / "server is slow to respond" notices shown during handleCaptureImage
+  // "waiting to retry" notices shown during handleCaptureImage
   // (see utils/analyzeClient.ts - retries happen automatically, this is just user feedback).
   const [analysisNotice, setAnalysisNotice] = useState<string | null>(null);
   // Lets the user abort a running single-photo analysis (see the cancel button in CameraView's
@@ -317,7 +315,6 @@ export default function App() {
         location: item.location ?? batchLocationData,
         capturedDate: item.capturedDate,
         onRetry: hooks.onRetry,
-        onSlow: hooks.onSlow,
       });
       return analysis;
     },
@@ -331,8 +328,7 @@ export default function App() {
   }, [batchQueueItems]);
 
   // Main Photo Analysis Handler (single-shot / gallery-single-import path).
-  // Retries, timeouts and the "server is slow" notice are all handled by analyzeClient.analyzePhoto -
-  // see that file for the Render free-plan cold-start note.
+  // Retries and timeouts are all handled by analyzeClient.analyzePhoto.
   const handleCaptureImage = async (
     dataUrl: string,
     focusPoint?: FocusPoint,
@@ -351,7 +347,6 @@ export default function App() {
     setPendingCapture({ dataUrl, focusPoint, location, capturedDate });
     const abortController = new AbortController();
     analysisAbortRef.current = abortController;
-    wakeServer();
 
     try {
       const { analysis } = await analyzePhoto({
@@ -365,8 +360,7 @@ export default function App() {
         signal: abortController.signal,
         onConverted: setCurrentImageDataUrl,
         onRetry: (info) =>
-          setAnalysisNotice(`サーバーが混み合っています。自動で再試行します (${info.attempt}/${info.max}回目)...`),
-        onSlow: () => setAnalysisNotice('サーバーの起動待ちのようです。もうしばらくお待ちください...'),
+          setAnalysisNotice(`AIが混み合っています。自動で再試行します (${info.attempt}/${info.max}回目)...`),
       });
       setPendingCapture(null);
       setCurrentAnalysis(analysis);

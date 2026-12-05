@@ -21,7 +21,6 @@ import {
 import { FocusPoint, LocationData, BatchPhotoItem, PhotoQuality } from '../types';
 import { getCurrentLocationData, locationFromCoordinates } from '../utils/locationService';
 import { readCapturedDate, readCapturedLocation } from '../utils/exifDate';
-import { wakeServer } from '../utils/serverWake';
 
 interface CameraViewProps {
   onCaptureImage: (dataUrl: string, focusPoint?: FocusPoint, location?: LocationData | null, capturedDate?: string | null) => void;
@@ -60,11 +59,6 @@ export const CameraView: React.FC<CameraViewProps> = ({
   petCount = 0,
   photoQuality = 'high',
 }) => {
-  // Pings the server once when the camera screen opens so a Render free-plan cold start
-  // does not delay the very first analysis.
-  useEffect(() => {
-    wakeServer();
-  }, []);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
